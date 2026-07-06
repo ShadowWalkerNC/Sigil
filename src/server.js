@@ -27,9 +27,9 @@ require('dotenv').config();
 
 const Database = require('better-sqlite3');
 
-const PORT       = parseInt(process.env.GUI_PORT  || '8080', 10);
-const SECRET     = process.env.GUI_SECRET || null;
-const DB_PATH    = path.join(__dirname, '..', 'data', 'sigil.db');
+const PORT        = parseInt(process.env.GUI_PORT  || '8080', 10);
+const SECRET      = process.env.GUI_SECRET || null;
+const DB_PATH     = path.join(__dirname, '..', 'data', 'sigil.db');
 const CORS_ORIGIN = process.env.GUI_URL || null;
 
 // ── Hard-fail if GUI_SECRET is not set ───────────────────────────────────────
@@ -40,6 +40,45 @@ if (!SECRET) {
 
 if (!CORS_ORIGIN) {
     console.warn('[server] WARNING: GUI_URL is not set. CORS will be locked to same-origin only.');
+}
+
+// ── In-memory rate limiter ──────────────────────────────────────────────────
+// 60 requests per minute per IP. Map is pruned every 5 minutes.
+const RATE_LIMIT    = 60;
+const RATE_WINDOW   = 60_000;    // 1 minute in ms
+const rateMap       = new Map(); // ip -> { count, windowStart }
+
+setInterval(() => {
+    const now = Date.now();
+    for (const [ip, entry] of rateMap) {
+        if (now - entry.windowStart > RATE_WINDOW) rateMap.delete(ip);
+    }
+}, 5 * 60_000).unref();
+
+function rateLimit(req, res) {
+    const ip  = req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    let entry = rateMap.get(ip);
+
+    if (!entry || now - entry.windowStart > RATE_WINDOW) {
+        entry = { count: 0, windowStart: now };
+        rateMap.set(ip, entry);
+    }
+
+    entry.count++;
+
+    if (entry.count > RATE_LIMIT) {
+        const retryAfter = Math.ceil((RATE_WINDOW - (now - entry.windowStart)) / 1000);
+        res.writeHead(429, {
+            'Content-Type':    'application/json',
+            'Retry-After':     String(retryAfter),
+            'X-RateLimit-Limit': String(RATE_LIMIT),
+            'X-RateLimit-Reset': String(Math.ceil((entry.windowStart + RATE_WINDOW) / 1000)),
+        });
+        res.end(JSON.stringify({ error: 'Too Many Requests', retryAfter }));
+        return false;
+    }
+    return true;
 }
 
 // ── DB connection (WAL so bot + server can coexist) ───────────────────────────
@@ -117,7 +156,6 @@ function readBody(req) {
 function auth(req, res) {
     const header = req.headers['authorization'] || '';
     const token  = header.startsWith('Bearer ') ? header.slice(7) : '';
-    // Validate lengths match before timingSafeEqual to prevent length-leak
     if (
         token.length === 0 ||
         token.length !== SECRET.length ||
@@ -134,7 +172,7 @@ async function router(req, res) {
     const { pathname, query } = url.parse(req.url, true);
     const method = req.method.toUpperCase();
 
-    // CORS preflight
+    // CORS preflight — no rate limit on OPTIONS
     if (method === 'OPTIONS') {
         res.writeHead(204, {
             'Access-Control-Allow-Origin':  getCorsOrigin(),
@@ -144,11 +182,14 @@ async function router(req, res) {
         return res.end();
     }
 
-    // Health check — no auth required
+    // Health check — no auth, but still rate limited
     if (method === 'GET' && pathname === '/health') {
+        if (!rateLimit(req, res)) return;
         return json(res, 200, { ok: true, ts: Date.now() });
     }
 
+    // All other routes: rate limit first, then auth
+    if (!rateLimit(req, res)) return;
     if (!auth(req, res)) return;
 
     try {
@@ -209,7 +250,6 @@ async function router(req, res) {
         }
 
         // ── POST /api/packages/:guildId ──────────────────────────────────────
-        // Body: { action: 'enable'|'disable', package: 'faith' }
         const pkgMatch = pathname.match(/^\/api\/packages\/([^/]+)$/);
         if (method === 'POST' && pkgMatch) {
             const guildId = pkgMatch[1];
@@ -229,7 +269,6 @@ async function router(req, res) {
         }
 
         // ── POST /api/webhook ────────────────────────────────────────────────
-        // Body: { type: 'twitch.live'|'youtube.upload'|'github.push', guild_id, payload: {} }
         if (method === 'POST' && pathname === '/api/webhook') {
             const body = await readBody(req);
             const { type, guild_id, payload } = body;
@@ -250,7 +289,6 @@ async function router(req, res) {
         }
 
         // ── POST /api/setup ──────────────────────────────────────────────────
-        // Body: { packages: ['faith','xp'], channels: { welcome: '123', mod: '456' } }
         if (method === 'POST' && pathname === '/api/setup') {
             const body = await readBody(req);
             const upsert = db.transaction((entries) => {
