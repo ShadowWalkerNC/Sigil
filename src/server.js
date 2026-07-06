@@ -15,8 +15,8 @@
  *
  * Auth: every request must include header
  *   Authorization: Bearer <GUI_SECRET>
+ * GUI_SECRET MUST be set — server will not start without it.
  * Set GUI_SECRET in your Railway environment variables.
- * If GUI_SECRET is not set the server starts but warns loudly.
  */
 
 const http    = require('http');
@@ -30,9 +30,16 @@ const Database = require('better-sqlite3');
 const PORT       = parseInt(process.env.GUI_PORT  || '8080', 10);
 const SECRET     = process.env.GUI_SECRET || null;
 const DB_PATH    = path.join(__dirname, '..', 'data', 'sigil.db');
+const CORS_ORIGIN = process.env.GUI_URL || null;
 
+// ── Hard-fail if GUI_SECRET is not set ───────────────────────────────────────
 if (!SECRET) {
-    console.warn('[server] WARNING: GUI_SECRET is not set. All API endpoints are unprotected!');
+    console.error('[server] FATAL: GUI_SECRET is not set. Refusing to start with unprotected endpoints.');
+    process.exit(1);
+}
+
+if (!CORS_ORIGIN) {
+    console.warn('[server] WARNING: GUI_URL is not set. CORS will be locked to same-origin only.');
 }
 
 // ── DB connection (WAL so bot + server can coexist) ───────────────────────────
@@ -79,12 +86,16 @@ const stmts = {
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+function getCorsOrigin() {
+    return CORS_ORIGIN || 'null';
+}
+
 function json(res, status, data) {
     const body = JSON.stringify(data);
     res.writeHead(status, {
         'Content-Type':                'application/json',
         'Content-Length':              Buffer.byteLength(body),
-        'Access-Control-Allow-Origin': process.env.GUI_URL || '*',
+        'Access-Control-Allow-Origin': getCorsOrigin(),
         'Access-Control-Allow-Headers':'Authorization, Content-Type',
         'Access-Control-Allow-Methods':'GET, POST, PUT, DELETE, OPTIONS',
     });
@@ -104,10 +115,14 @@ function readBody(req) {
 }
 
 function auth(req, res) {
-    if (!SECRET) return true; // No secret set — allow all (warns on startup)
     const header = req.headers['authorization'] || '';
     const token  = header.startsWith('Bearer ') ? header.slice(7) : '';
-    if (!crypto.timingSafeEqual(Buffer.from(token), Buffer.from(SECRET))) {
+    // Validate lengths match before timingSafeEqual to prevent length-leak
+    if (
+        token.length === 0 ||
+        token.length !== SECRET.length ||
+        !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(SECRET))
+    ) {
         json(res, 401, { error: 'Unauthorized' });
         return false;
     }
@@ -122,7 +137,7 @@ async function router(req, res) {
     // CORS preflight
     if (method === 'OPTIONS') {
         res.writeHead(204, {
-            'Access-Control-Allow-Origin':  process.env.GUI_URL || '*',
+            'Access-Control-Allow-Origin':  getCorsOrigin(),
             'Access-Control-Allow-Headers': 'Authorization, Content-Type',
             'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
         });
@@ -286,7 +301,6 @@ async function router(req, res) {
 const server = http.createServer(router);
 server.listen(PORT, () => {
     console.log(`[server] Sigil GUI API listening on port ${PORT}`);
-    if (!SECRET) console.warn('[server] Set GUI_SECRET to protect your API endpoints.');
 });
 
 module.exports = server;
