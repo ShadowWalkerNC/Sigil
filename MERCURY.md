@@ -1,13 +1,13 @@
+
 # Mercury — Core Architecture Requirements
-> Status: Pre-build planning · Author: ShadowWalkerNC · July 2026
+> Status: Active development · Author: ShadowWalkerNC · July 2026 · v2
 
 Mercury is the next system. It is a self-hosted communication and coordination
 platform that replaces Discord as the primary surface for internal project work
 and community management. It is built from Sigil's proven patterns, stripped of
 Discord dependency, and designed to be owned end-to-end.
 
-This document is the single source of truth for what Mercury must be before
-any line of code is written in the Mercury repository.
+This document is the single source of truth for what Mercury must be.
 
 ---
 
@@ -16,15 +16,20 @@ any line of code is written in the Mercury repository.
 Mercury is a self-hosted platform for:
 
 - Real-time text communication in organised spaces and channels
+- Direct messages (1:1 and group DMs)
 - Identity and access management with roles and permissions
+- Voice and video calls via LiveKit (self-hosted WebRTC SFU)
+- File and image uploads
 - Webhook-driven integrations with external services
 - Rich card rendering for embeds, announcements, and events
 - A web-first client that works on desktop and mobile browsers
+- A PWA for installable mobile/desktop use
+- An Electron desktop app wrapping the web client
+- An admin UI for space, member, and server management
 
 Mercury is **not** a Discord clone, an open-source product, or a platform for
-public hosting. It is a tool built for your own projects first. External use,
-voice, mobile apps, E2EE, and federation are deferred until core messaging
-is proven in real daily use.
+public hosting. It is a tool built for your own projects first. Federation,
+E2EE, and multi-tenant hosting are deferred until core messaging is proven.
 
 ---
 
@@ -39,7 +44,7 @@ These are non-negotiable. Mercury does not ship without all of them.
 - CORS locked to explicit origin — no wildcard default
 - Rate limiting applied before authentication on all endpoints
 - Input validated on all routes — no raw user data reaches the database
-- SSRF guard on all outbound URL fetch operations
+- SSRF guard on all outbound URL fetch operations (including link previews)
 - No secrets committed to the repository at any point
 
 ### 2.2 Authentication
@@ -67,7 +72,15 @@ These are non-negotiable. Mercury does not ship without all of them.
 - Space routes: `GET /spaces`, `POST /spaces`, `GET /spaces/:id`
 - Channel routes: `GET /spaces/:id/channels`, `POST /spaces/:id/channels`
 - Message routes: `GET /channels/:id/messages`, `POST /channels/:id/messages`
-- Member routes: `GET /spaces/:id/members`, `POST /spaces/:id/invites`
+  - `PATCH /channels/:id/messages/:msgId` (edit)
+  - `DELETE /channels/:id/messages/:msgId` (delete)
+- Member routes: `GET /spaces/:id/members`, `DELETE /spaces/:id/members/:userId`
+- Invite routes: `POST /spaces/:id/invites`, `POST /invites/:code/redeem`
+- DM routes: `POST /dm`, `GET /dm`, `GET /dm/:channelId/messages`
+- Reaction routes: `POST /channels/:id/messages/:msgId/reactions`
+- Upload routes: `POST /upload` (returns URL), served from `/uploads/`
+- Search routes: `GET /search?q=&space_id=` (SQLite FTS5)
+- Admin routes: `GET /admin/users`, `PATCH /admin/users/:id`, `GET /admin/stats`
 - HTTP status codes must be semantically correct — no 200 on errors
 - All error responses return `{ error: string }` JSON, never HTML
 
@@ -78,13 +91,14 @@ These are non-negotiable. Mercury does not ship without all of them.
   the connection is closed
 - Server sends `READY` with current user, spaces, and channels on successful identify
 - Events: `MESSAGE_CREATE`, `MESSAGE_UPDATE`, `MESSAGE_DELETE`,
-  `TYPING_START`, `MEMBER_JOIN`, `MEMBER_LEAVE`, `PRESENCE_UPDATE`
+  `TYPING_START`, `MEMBER_JOIN`, `MEMBER_LEAVE`, `PRESENCE_UPDATE`,
+  `REACTION_ADD`, `REACTION_REMOVE`, `DM_MESSAGE_CREATE`
 - Heartbeat: client sends `PING` every 30 seconds, server replies `PONG`
 - Reconnect: client must implement exponential backoff — 1s, 2s, 4s, 8s, max 30s
 
 ### 2.6 Web Client
 
-- Framework: Vite + vanilla TypeScript or React — decided at scaffold time
+- Framework: **React 19 + Vite + TypeScript**
 - Must work in Chrome, Firefox, and Safari without polyfills for core flow
 - App shell loads in under 2 seconds on a 10 Mbps connection
 - Login and register pages functional before any other page is built
@@ -92,7 +106,50 @@ These are non-negotiable. Mercury does not ship without all of them.
 - Message input sends on Enter, Shift+Enter for newline
 - Typing indicator fires after 500ms of typing, clears after 3 seconds of silence
 - Presence: online / idle / offline, driven by WebSocket connection state
-- Installable as PWA after core messaging is stable — not a launch blocker
+- Dark-first design system; respects `prefers-color-scheme`
+
+### 2.7 PWA
+
+- `manifest.json` with name, icons (192px, 512px), theme colour, `standalone` display
+- Service worker with cache-first strategy for the app shell
+- Offline fallback page shown when network is unavailable
+- Install prompt surfaced after first successful login
+
+### 2.8 Electron
+
+- Wraps the production web client — no separate codebase
+- `packages/electron/` workspace: `main.ts` (BrowserWindow), `preload.ts`
+- Context isolation enabled, node integration disabled
+- Deep links: `mercury://` protocol registration
+- Auto-updater via `electron-updater`
+- System tray with unread badge
+- Notification via Electron's native `Notification` API
+
+### 2.9 Admin UI
+
+- Protected route `/admin` — accessible to users with `is_admin = true`
+- Sections: Users, Spaces, Invites, Server Stats
+- **Users**: list all, search, ban/unban, force logout (delete all sessions)
+- **Spaces**: list all, view members, delete space
+- **Invites**: list active, revoke
+- **Stats**: total users, total messages, DB size, uptime, WS connection count
+
+### 2.10 Voice & Video
+
+- Provider: **LiveKit** (self-hosted WebRTC SFU)
+- Mercury server generates a LiveKit room token via the LiveKit server SDK
+- Web client joins the room via `@livekit/components-react`
+- Voice channels open a LiveKit room named `space-{spaceId}-channel-{channelId}`
+- 1:1 DM video calls open a room named `dm-{channelId}`
+- Video, audio, and screen share all handled by LiveKit — Mercury stores no media
+
+### 2.11 Direct Messages
+
+- DM channels are stored in the `channels` table with `space_id = NULL` and `type = 'dm'`
+- Members of a DM channel stored in `dm_members` join table
+- `POST /api/v1/dm` creates or returns existing DM channel between two users
+- Group DMs: same structure, up to 10 participants
+- DM messages fan out via WebSocket `DM_MESSAGE_CREATE` event
 
 ---
 
@@ -108,11 +165,13 @@ users
   password    TEXT  NOT NULL          (bcrypt hash)
   avatar      TEXT
   status      TEXT  DEFAULT 'offline'
+  is_admin    INTEGER NOT NULL DEFAULT 0
+  is_banned   INTEGER NOT NULL DEFAULT 0
   created_at  TEXT  DEFAULT (datetime('now'))
 
 sessions
   id            TEXT  PRIMARY KEY  (ulid)
-  user_id       TEXT  NOT NULL  REFERENCES users(id)
+  user_id       TEXT  NOT NULL  REFERENCES users(id) ON DELETE CASCADE
   refresh_token TEXT  UNIQUE NOT NULL
   expires_at    TEXT  NOT NULL
   created_at    TEXT  DEFAULT (datetime('now'))
@@ -126,11 +185,16 @@ spaces
 
 channels
   id          TEXT  PRIMARY KEY  (ulid)
-  space_id    TEXT  NOT NULL  REFERENCES spaces(id) ON DELETE CASCADE
+  space_id    TEXT  REFERENCES spaces(id) ON DELETE CASCADE  -- NULL for DMs
   name        TEXT  NOT NULL
-  type        TEXT  NOT NULL  DEFAULT 'text'   -- text | announcement | voice
+  type        TEXT  NOT NULL  DEFAULT 'text'   -- text | announcement | voice | dm
   position    INTEGER NOT NULL DEFAULT 0
   created_at  TEXT  DEFAULT (datetime('now'))
+
+dm_members
+  channel_id  TEXT  NOT NULL  REFERENCES channels(id) ON DELETE CASCADE
+  user_id     TEXT  NOT NULL  REFERENCES users(id)
+  PRIMARY KEY (channel_id, user_id)
 
 members
   id          TEXT  PRIMARY KEY  (ulid)
@@ -148,6 +212,23 @@ messages
   edited_at   TEXT
   created_at  TEXT  DEFAULT (datetime('now'))
 
+reactions
+  id          TEXT  PRIMARY KEY  (ulid)
+  message_id  TEXT  NOT NULL  REFERENCES messages(id) ON DELETE CASCADE
+  user_id     TEXT  NOT NULL  REFERENCES users(id)
+  emoji       TEXT  NOT NULL
+  created_at  TEXT  DEFAULT (datetime('now'))
+  UNIQUE (message_id, user_id, emoji)
+
+attachments
+  id          TEXT  PRIMARY KEY  (ulid)
+  message_id  TEXT  NOT NULL  REFERENCES messages(id) ON DELETE CASCADE
+  url         TEXT  NOT NULL
+  filename    TEXT  NOT NULL
+  size        INTEGER NOT NULL
+  mime_type   TEXT  NOT NULL
+  created_at  TEXT  DEFAULT (datetime('now'))
+
 invites
   code        TEXT  PRIMARY KEY
   space_id    TEXT  NOT NULL  REFERENCES spaces(id) ON DELETE CASCADE
@@ -156,6 +237,9 @@ invites
   max_uses    INTEGER
   expires_at  TEXT
   created_at  TEXT  DEFAULT (datetime('now'))
+
+-- FTS5 virtual table for message search
+messages_fts  (content, message_id)  -- populated via triggers
 ```
 
 ---
@@ -163,78 +247,123 @@ invites
 ## 4. Package Structure
 
 ```
-mercury/                        ← monorepo root
-  package.json                  ← workspaces: ["packages/*"]
+mercury/                          ← monorepo root
+  package.json                    ← workspaces: ["packages/*"]
   tsconfig.base.json
   .env.example
   .gitignore
   docker-compose.yml
   README.md
-  MERCURY.md                    ← this document (copied from Sigil)
 
   packages/
-    shared/                     ← types, constants, WS protocol
+    shared/                       ← types, constants, WS protocol
       src/
-        types.ts                ← User, Space, Channel, Message, Member, Invite
-        events.ts               ← WS event payloads
+        types.ts
+        events.ts
         constants.ts
       package.json
       tsconfig.json
 
-    server/                     ← Express + better-sqlite3 + ws
+    server/                       ← Express + better-sqlite3 + ws
       src/
-        index.ts                ← server entry point
-        db.ts                   ← single DB connection + migrations
+        index.ts
+        db.ts
+        config.ts
+        app.ts
         middleware/
-          auth.ts               ← JWT verification
-          rateLimit.ts          ← in-memory sliding window
-          validate.ts           ← input validation
-          ssrf.ts               ← SSRF guard
-          hmac.ts               ← webhook HMAC verification
-        routes/
           auth.ts
-          spaces.ts
-          channels.ts
-          messages.ts
-          members.ts
-          invites.ts
+          rateLimit.ts
+          validate.ts
+          ssrf.ts
+          hmac.ts
+          admin.ts              ← NEW: requireAdmin guard
+        routes/
+          auth.ts               ✅
+          spaces.ts             ✅
+          channels.ts           ✅
+          messages.ts           ✅
+          members.ts            ✅
+          invites.ts            ✅
+          dm.ts                 ← NEW
+          reactions.ts          ← NEW
+          uploads.ts            ← NEW
+          search.ts             ← NEW
+          admin.ts              ← NEW
+          livekit.ts            ← NEW
         gateway/
-          index.ts              ← WebSocket server
-          events.ts             ← event dispatch helpers
-          heartbeat.ts          ← PING/PONG + connection cleanup
+          index.ts              ✅
+          events.ts             ✅
+          heartbeat.ts          ✅
         utils/
-          logger.ts
-          sleep.ts
+          logger.ts             ✅
+          sleep.ts              ✅
+          ulid.ts               ✅
           queue.ts
-          ulid.ts
       package.json
       tsconfig.json
+      Dockerfile
 
-    web/                        ← Vite + TypeScript client
+    web/                          ← React 19 + Vite + TypeScript
       src/
-        main.ts
-        router.ts
-        ws.ts                   ← WebSocket client with reconnect
+        main.tsx
+        App.tsx
+        router.tsx
+        ws.ts                   ← WS client with heartbeat + reconnect
+        api.ts                  ← typed fetch wrapper
         components/
-          App.ts
-          Login.ts
-          Register.ts
-          Sidebar.ts
-          ChannelList.ts
-          MessagePane.ts
-          MessageInput.ts
-          MemberList.ts
-          TypingIndicator.ts
+          auth/
+            Login.tsx
+            Register.tsx
+          layout/
+            AppShell.tsx
+            Sidebar.tsx
+            ChannelList.tsx
+            MemberList.tsx
+          messages/
+            MessagePane.tsx
+            MessageInput.tsx
+            Message.tsx
+            TypingIndicator.tsx
+            Reactions.tsx
+          dm/
+            DMList.tsx
+            DMPane.tsx
+          voice/
+            VoiceChannel.tsx    ← LiveKit room
+            VideoCall.tsx
+          admin/
+            AdminShell.tsx
+            UsersPanel.tsx
+            SpacesPanel.tsx
+            InvitesPanel.tsx
+            StatsPanel.tsx
         store/
           auth.ts
           spaces.ts
           channels.ts
           messages.ts
           presence.ts
+          dm.ts
+        hooks/
+          useWS.ts
+          usePresence.ts
+          useTyping.ts
       index.html
       vite.config.ts
+      manifest.json             ← PWA
+      sw.ts                     ← Service worker
       package.json
       tsconfig.json
+      Dockerfile
+
+    electron/                     ← NEW: Electron shell
+      src/
+        main.ts                 ← BrowserWindow, tray, deep links
+        preload.ts              ← contextBridge
+        updater.ts
+      package.json
+      tsconfig.json
+      electron-builder.yml
 ```
 
 ---
@@ -243,33 +372,20 @@ mercury/                        ← monorepo root
 
 These files from Sigil are promoted to Mercury with TypeScript rewrites:
 
-| Sigil source                  | Mercury destination                              |
-|-------------------------------|--------------------------------------------------|
-| `src/utils/hmac.js`           | `packages/server/src/middleware/hmac.ts`         |
-| `src/utils/ssrfGuard.js`      | `packages/server/src/middleware/ssrf.ts`         |
-| `src/utils/validate.js`       | `packages/server/src/middleware/validate.ts`     |
-| `src/utils/logger.js`         | `packages/server/src/utils/logger.ts`            |
-| `src/utils/sleep.js`          | `packages/server/src/utils/sleep.ts`             |
-| `src/utils/queue.js`          | `packages/server/src/utils/queue.ts`             |
-| `src/utils/canvas.js`         | `packages/server/src/utils/canvas.ts`            |
-| `src/utils/backgrounds.js`    | `packages/themes/src/backgrounds.ts`             |
-| `src/utils/borders.js`        | `packages/themes/src/borders.ts`                 |
-| `src/utils/colors.js`         | `packages/themes/src/colors.ts`                  |
-| `src/utils/fonts.js`          | `packages/themes/src/fonts.ts`                   |
-| `src/utils/gradient.js`       | `packages/themes/src/gradient.ts`                |
-| `src/utils/xp.js`             | `packages/apps/src/xp.ts`                        |
-| `src/db.js` (patterns only)   | `packages/server/src/db.ts` (rewritten)          |
-| `src/server.js` (patterns)    | `packages/server/src/index.ts` (rewritten)       |
-
-Rate limiter pattern: keep the sliding window + `rateMap` approach from `src/server.js`.
-Auth pattern: keep `timingSafeEqual` length check and hard-fail startup from `src/server.js`.
-DB pattern: keep WAL pragma, foreign keys, `migrate()` helper from `src/db.js`.
+| Sigil source | Mercury destination |
+|---|---|
+| `src/utils/hmac.js` | `packages/server/src/middleware/hmac.ts` |
+| `src/utils/ssrfGuard.js` | `packages/server/src/middleware/ssrf.ts` ✅ |
+| `src/utils/validate.js` | `packages/server/src/middleware/validate.ts` ✅ |
+| `src/utils/logger.js` | `packages/server/src/utils/logger.ts` ✅ |
+| `src/utils/sleep.js` | `packages/server/src/utils/sleep.ts` ✅ |
+| `src/utils/queue.js` | `packages/server/src/utils/queue.ts` |
 
 ---
 
 ## 6. Build Sequence
 
-### Pre-Mercury: Sigil cleanup (commits in Sigil repo)
+### Pre-Mercury: Sigil cleanup
 
 ```
 sigil-fix-1   ✅  security: hard-fail SECRET, timingSafeEqual, CORS
@@ -279,79 +395,97 @@ sigil-fix-4   ⏳  chore: remove Discord-only source files
 sigil-fix-5   ⏳  chore: tag Sigil v1-archive and freeze
 ```
 
-### Phase 0 — Mercury scaffold
+### Phase 0 — Scaffold
 
 ```
-M-001   chore: init monorepo with npm workspaces
-M-002   chore: tsconfig.base.json and per-package tsconfigs
-M-003   chore: scaffold packages/shared — types + WS protocol
-M-004   chore: scaffold packages/server — Express + ws skeleton
-M-005   chore: scaffold packages/web — Vite config + index.html
-M-006   chore: .env.example, .gitignore, docker-compose.yml
-M-007   docs: README.md and copy MERCURY.md from Sigil
+M-001–M-007   ✅  Monorepo, tsconfig, shared types, server skeleton,
+                  web skeleton, .env, docker-compose, README
 ```
 
-### Phase 1 — Auth (target: working login before anything else)
+### Phase 1 — Auth
 
 ```
-M-008   feat(server): migrate security middleware from Sigil
-M-009   feat(server): db.ts with schema — users, sessions, schema_meta
-M-010   feat(server): POST /api/v1/auth/register
-M-011   feat(server): POST /api/v1/auth/login + JWT issue
-M-012   feat(server): POST /api/v1/auth/refresh + token rotation
-M-013   feat(server): GET /api/v1/auth/me + POST /api/v1/auth/logout
+M-008–M-009   ✅  Security middleware + db schema
+M-010–M-013   ✅  register, login, refresh, me, logout
 ```
 
-### Phase 2 — Spaces and channels
+### Phase 2 — Spaces & Channels
 
 ```
-M-014   feat(server): spaces migration + GET/POST /api/v1/spaces
-M-015   feat(server): channels migration + GET/POST /api/v1/spaces/:id/channels
-M-016   feat(server): members migration + join/leave + role enforcement
-M-017   feat(server): invites — create code, redeem code
-M-018   feat(shared): Space, Channel, Member, Invite TypeScript types
+M-014–M-017   ✅  Spaces, channels, members, invites
 ```
 
-### Phase 3 — Messaging
+### Phase 3 — Messaging & WebSocket
 
 ```
-M-019   feat(server): messages migration + GET/POST /api/v1/channels/:id/messages
-M-020   feat(server): WebSocket gateway — IDENTIFY, READY, connection management
-M-021   feat(server): MESSAGE_CREATE fan-out to channel members
-M-022   feat(server): TYPING_START + read state
-M-023   feat(shared): finalise full WS event protocol
+M-019–M-022   ✅  Messages (GET/POST), WebSocket gateway (IDENTIFY,
+                  READY, fan-out, TYPING, heartbeat, presence)
 ```
 
-### Phase 4 — Web client
+### Phase 3b — Messaging completeness
 
 ```
-M-024   feat(web): app shell, routing, base CSS variables
-M-025   feat(web): login + register pages
-M-026   feat(web): WebSocket client with heartbeat + reconnect
-M-027   feat(web): space sidebar
-M-028   feat(web): channel list
-M-029   feat(web): message pane with history load
-M-030   feat(web): message input with optimistic send
-M-031   feat(web): member list sidebar
-M-032   feat(web): typing indicator
-M-033   feat(web): presence indicators
+M-023   ⏳  feat(server): PATCH + DELETE messages
+M-024   ⏳  feat(server): reactions (add/remove, REACTION_ADD/REMOVE events)
+M-025   ⏳  feat(server): file/image uploads (local storage, served as /uploads/*)
+M-026   ⏳  feat(server): full-text search (FTS5 virtual table + trigger)
+M-027   ⏳  feat(server): direct messages (dm.ts route + DM_MESSAGE_CREATE event)
+M-028   ⏳  feat(server): LiveKit token endpoint (livekit.ts)
+M-029   ⏳  feat(server): admin routes (users, spaces, invites, stats)
+M-030   ⏳  feat(server): admin middleware (requireAdmin guard)
+M-031   ⏳  feat(db): migrate users table — add is_admin, is_banned columns
 ```
 
-**Total: 5 Sigil cleanup commits + 33 Mercury commits = 38 commits to a working platform.**
+### Phase 4 — Web client (React 19 + Vite)
+
+```
+M-032   ⏳  feat(web): React scaffold — App.tsx, router, api.ts, ws.ts
+M-033   ⏳  feat(web): design system — dark-first CSS variables, base styles
+M-034   ⏳  feat(web): Login + Register pages
+M-035   ⏳  feat(web): AppShell — sidebar, space list, channel list
+M-036   ⏳  feat(web): MessagePane — history load, scroll anchor
+M-037   ⏳  feat(web): MessageInput — Enter send, Shift+Enter newline
+M-038   ⏳  feat(web): typing indicator + presence badges
+M-039   ⏳  feat(web): reactions UI
+M-040   ⏳  feat(web): file upload UI (drag-drop + paste)
+M-041   ⏳  feat(web): DM list + DM pane
+M-042   ⏳  feat(web): voice channel UI (LiveKit components)
+M-043   ⏳  feat(web): search UI
+M-044   ⏳  feat(web): member list sidebar
+M-045   ⏳  feat(web): admin UI (/admin shell + all panels)
+```
+
+### Phase 5 — PWA
+
+```
+M-046   ⏳  feat(web): manifest.json + icons
+M-047   ⏳  feat(web): service worker (cache-first shell, offline fallback)
+M-048   ⏳  feat(web): install prompt after first login
+```
+
+### Phase 6 — Electron
+
+```
+M-049   ⏳  feat(electron): BrowserWindow + tray + deep links
+M-050   ⏳  feat(electron): preload.ts (contextBridge, contextIsolation)
+M-051   ⏳  feat(electron): auto-updater (electron-updater)
+M-052   ⏳  feat(electron): native notifications + unread badge
+M-053   ⏳  chore(electron): electron-builder config + build pipeline
+```
+
+**Total: 5 Sigil cleanup + 53 Mercury commits = 58 commits to a full platform.**
 
 ---
 
 ## 7. Deferred (not in scope until core is proven)
 
-- Voice channels
 - End-to-end encryption
-- Native mobile app
-- Electron desktop app
+- Native mobile app (iOS / Android)
 - Federation or ActivityPub
-- AI assistant integration
-- Public hosting / multi-tenant
-- Discord bridge / import
+- Multi-tenant / public hosting
 - Plugin system
+- Discord bridge / import
+- AI assistant integration
 
 ---
 
@@ -360,9 +494,17 @@ M-033   feat(web): presence indicators
 - [ ] User can register, login, and stay logged in across browser sessions
 - [ ] User can create a space, create channels, and invite another user
 - [ ] Two browser tabs in the same channel see each other's messages in real time
+- [ ] Message edit, delete, and reactions work
+- [ ] File and image uploads work
+- [ ] Direct messages work between two users
+- [ ] Voice channel connects via LiveKit
 - [ ] Typing indicator fires and clears correctly
 - [ ] Presence shows online/offline correctly
 - [ ] Message history loads on channel select
+- [ ] Full-text search returns relevant results
+- [ ] Admin UI accessible to admin users — ban, manage spaces, view stats
+- [ ] PWA installable from Chrome and Safari
+- [ ] Electron app builds and runs on macOS and Windows
 - [ ] All API routes return correct HTTP status codes
 - [ ] Server refuses to start without required secrets
 - [ ] Rate limiting blocks >60 req/min per IP with 429 + Retry-After
@@ -370,4 +512,4 @@ M-033   feat(web): presence indicators
 
 ---
 
-*Mercury architecture requirements — ShadowWalkerNC — July 2026*
+*Mercury architecture requirements — ShadowWalkerNC — July 2026 · v2*
