@@ -9,7 +9,7 @@ const data = new SlashCommandBuilder()
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand(sub =>
         sub.setName('set')
-           .setDescription('Set a user's XP to a specific value')
+           .setDescription("Set a user's XP to a specific value")
            .addUserOption(o => o.setName('user').setDescription('Target user').setRequired(true))
            .addIntegerOption(o => o.setName('amount').setDescription('XP amount').setMinValue(0).setRequired(true)))
     .addSubcommand(sub =>
@@ -24,7 +24,7 @@ const data = new SlashCommandBuilder()
            .addIntegerOption(o => o.setName('amount').setDescription('XP to remove').setMinValue(1).setRequired(true)))
     .addSubcommand(sub =>
         sub.setName('reset')
-           .setDescription('Reset a user's XP to zero')
+           .setDescription("Reset a user's XP to zero")
            .addUserOption(o => o.setName('user').setDescription('Target user').setRequired(true)))
     .addSubcommand(sub =>
         sub.setName('config')
