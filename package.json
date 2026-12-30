@@ -1,7 +1,7 @@
 {
     "name": "sigil",
     "version": "2.0.0",
-    "description": "Sigil — The Discord God Mode Bot. Free branding, community tools, automation, and analytics for every Discord server.",
+    "description": "Sigil - scoped Discord administration and community support",
     "main": "src/index.js",
     "bin": {
         "sigil": "./src/cli/index.js"
@@ -14,11 +14,11 @@
         "dev": "node --watch src/index.js",
         "server": "node src/server.js",
         "server:dev": "node --watch src/server.js",
-        "start:all": "node src/server.js & node src/index.js",
+        "start:all": "node src/index.js",
         "gui": "node gui/gui-server.js",
         "gui:dev": "node --watch gui/gui-server.js",
         "lint": "eslint src/ gui/",
-        "test": "echo \"No tests yet — stub OK\" && exit 0",
+        "test": "node --test tests/admin-policy.test.js",
         "mcp": "node gui/mcp-server.js"
     },
     "author": "ShadowWalkerNC (fork of NoVa-Gh0ul)",
