@@ -1,3 +1,5 @@
+> **Historical documentation:** This describes the previous broad Sigil platform, not the current scoped admin/community candidate. See the [current README](../README.md). Do not run legacy commands, register globally, or deploy this architecture.
+
 # Sigil — Roadmap
 
 > **Vision:** Become the free, open-source "God Mode" layer for Discord — giving every server the visual quality, automation, analytics, and platform reach that Discord's paywall and feature gaps deny them.

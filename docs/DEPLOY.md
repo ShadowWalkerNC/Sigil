@@ -1,3 +1,5 @@
+> **Historical documentation:** This describes the previous broad Sigil platform, not the current scoped admin/community candidate. See the [current README](../README.md). Do not run legacy commands, register globally, or deploy this architecture.
+
 # 🚀 Sigil — Deployment Guide
 
 Three deployment options: **Railway** (zero-config, recommended), **Docker**, or **bare-metal with PM2**.

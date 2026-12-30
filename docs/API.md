@@ -1,3 +1,5 @@
+> **Historical documentation:** This describes the previous broad Sigil platform, not the current scoped admin/community candidate. See the [current README](../README.md). Do not run legacy commands, register globally, or deploy this architecture.
+
 # Sigil GUI Server — API Reference
 
 Base URL: your Railway deployment URL (e.g. `https://sigil-gui.up.railway.app`)
